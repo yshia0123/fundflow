@@ -1,36 +1,68 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FundFlow
 
-## Getting Started
+Fund tracking and liquidation auditing for student organization treasurers and auditors, built so the year-end financial statements are ready for external audit.
 
-First, run the development server:
+Scope and rules are in [`docs/requirements.md`](docs/requirements.md).
+
+## Stack
+
+- Next.js 15 (App Router) + TypeScript
+- Tailwind CSS 4
+- PostgreSQL + Prisma 6
+- decimal.js for all money math
+- Vitest
+
+## Setup
+
+Requires Node 22 and a PostgreSQL database.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# 1. Install (also runs prisma generate)
+npm install
+
+# 2. Database
+cp .env.example .env          # then edit DATABASE_URL if needed
+# no Postgres yet? run one in Docker:
+# docker run --name fundflow-db -e POSTGRES_PASSWORD=postgres -p 5432:5432 -d postgres:16
+npm run db:migrate -- --name init
+
+# 3. Run
+npm run dev                   # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+On Windows PowerShell, use `copy .env.example .env` instead of `cp`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start the dev server |
+| `npm run build` | Production build |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript check, no output |
+| `npm run format` | Prettier on the whole project |
+| `npm test` | Run tests once |
+| `npm run test:watch` | Tests in watch mode |
+| `npm run db:migrate` | Create and apply a migration |
+| `npm run db:studio` | Browse the database in Prisma Studio |
 
-## Learn More
+## Project layout
 
-To learn more about Next.js, take a look at the following resources:
+```
+docs/                requirements and design notes
+prisma/schema.prisma data model (mirrors R1–R20)
+src/app/             pages and routes
+src/lib/db.ts        shared Prisma client
+src/lib/money.ts     peso helpers (exact decimals, ₱ formatting)
+tests/unit/          Vitest tests
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## VS Code
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Open the folder and install the recommended extensions when prompted (ESLint, Prettier, Tailwind CSS IntelliSense, Prisma, Vitest). Files format on save.
 
-## Deploy on Vercel
+## Money rules
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Amounts are `Decimal(12, 2)` in the database and `Decimal` in code. Never use `number` or `Float` for pesos.
+- Valid range is ₱0.01 to ₱999,999,999.99.
+- Withdrawals and deposits move money between Cash on Hand and Cash in Accounting. They are never income or expenses.
