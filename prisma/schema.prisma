@@ -1,0 +1,411 @@
+// FundFlow data model. Mirrors docs/requirements.md (R1–R20).
+// All money is Decimal(12, 2). Never use Float for amounts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────
+
+enum Role {
+  TREASURER
+  ASSISTANT_TREASURER
+  AUDITOR
+}
+
+enum SignatoryPosition {
+  TREASURER
+  ASSISTANT_TREASURER
+  AUDITOR
+  PRESIDENT
+  ADVISER
+  ACADEMIC_DEAN
+  DEAN_OF_STUDENT_AFFAIRS
+}
+
+enum DepreciationMethod {
+  HALF_YEAR
+  BY_MONTH
+}
+
+enum CategoryKind {
+  INCOME
+  EXPENSE
+}
+
+enum SchoolYearStatus {
+  OPEN
+  FS_CONFIRMED
+  CLOSED
+}
+
+enum EventType {
+  GENERAL
+  REGULAR
+  PROFIT_MAKING
+}
+
+/// What an entry does to the two cash balances (R4.2).
+enum EntryKind {
+  INCOME // into COH or CIA, see `account`
+  EXPENSE // out of COH, or paid by an officer
+  WITHDRAWAL // CIA -> COH
+  DEPOSIT // COH -> CIA
+  REIMBURSEMENT // COH -> officer, reduces Due to Officers
+}
+
+enum CashAccount {
+  COH
+  CIA
+}
+
+enum ProofType {
+  OR_SI
+  OWNER_SIGNED_RECEIPT
+  ACKNOWLEDGEMENT_RECEIPT
+  NONE
+}
+
+enum LineTag {
+  CONSUMED
+  SUPPLIES
+  MERCHANDISE
+  EQUIPMENT
+}
+
+enum LiquidationStatus {
+  DRAFT
+  SUBMITTED
+  RETURNED
+  CERTIFIED
+}
+
+enum ReviewStatus {
+  PENDING
+  VERIFIED
+  FLAGGED
+}
+
+enum SupplyStatus {
+  UNUSED
+  IN_USE
+  USED
+}
+
+// ─── Accounts & organization (R1, R2) ───────────────────────────────────
+
+model User {
+  id                  String    @id @default(uuid())
+  email               String    @unique
+  name                String
+  passwordHash        String
+  failedLoginAttempts Int       @default(0)
+  lastFailedLoginAt   DateTime?
+  lockedUntil         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  memberships Membership[]
+  entries     Entry[]      @relation("EntryCreatedBy")
+  auditLogs   AuditLog[]
+}
+
+model Organization {
+  id                 String             @id @default(uuid())
+  name               String
+  chapter            String?
+  school             String?
+  university         String             @default("University of Saint Louis Tuguegarao")
+  depreciationMethod DepreciationMethod @default(HALF_YEAR)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  memberships Membership[]
+  signatories Signatory[]
+  categories  Category[]
+  schoolYears SchoolYear[]
+  equipment   EquipmentItem[]
+  auditLogs   AuditLog[]
+}
+
+model Membership {
+  id             String   @id @default(uuid())
+  userId         String
+  organizationId String
+  role           Role
+  createdAt      DateTime @default(now())
+
+  user         User         @relation(fields: [userId], references: [id])
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([userId, organizationId])
+}
+
+model Signatory {
+  id             String            @id @default(uuid())
+  organizationId String
+  position       SignatoryPosition
+  name           String
+  suffix         String? // e.g. "MIT", "JD"
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, position])
+}
+
+model Category {
+  id             String       @id @default(uuid())
+  organizationId String
+  kind           CategoryKind
+  name           String
+  archived       Boolean      @default(false)
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  entries      Entry[]
+
+  @@unique([organizationId, kind, name])
+}
+
+// ─── School year (R3, R18, R19) ─────────────────────────────────────────
+
+model SchoolYear {
+  id             String           @id @default(uuid())
+  organizationId String
+  label          String // "2025-2026"
+  startDate      DateTime         @db.Date
+  endDate        DateTime         @db.Date
+  status         SchoolYearStatus @default(OPEN)
+
+  openingCia           Decimal   @default(0) @db.Decimal(12, 2)
+  openingCoh           Decimal   @default(0) @db.Decimal(12, 2)
+  openingDueToOfficers Decimal   @default(0) @db.Decimal(12, 2)
+  openingConfirmedAt   DateTime?
+
+  srdEndingCia  Decimal?  @db.Decimal(12, 2) // from VP Finance SRD (R18.1)
+  fsConfirmedAt DateTime?
+  closedAt      DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  events       Event[]
+  entries      Entry[]
+  supplies     SupplyItem[]
+  merchBatches MerchBatch[]
+
+  @@unique([organizationId, label])
+}
+
+// ─── Events & entries (R5–R7, R9) ───────────────────────────────────────
+
+model Event {
+  id           String    @id @default(uuid())
+  schoolYearId String
+  name         String
+  type         EventType @default(REGULAR)
+  startDate    DateTime? @db.Date
+  endDate      DateTime? @db.Date
+
+  schoolYear       SchoolYear        @relation(fields: [schoolYearId], references: [id])
+  entries          Entry[]
+  liquidation      Liquidation?
+  collectionDrives CollectionDrive[]
+  merchSales       MerchSale[]
+}
+
+model Entry {
+  id           String       @id @default(uuid())
+  schoolYearId String
+  eventId      String
+  kind         EntryKind
+  date         DateTime     @db.Date
+  categoryId   String?
+  account      CashAccount? // INCOME only: where the money went
+  amount       Decimal      @db.Decimal(12, 2) // total; equals sum of line items for EXPENSE
+  description  String       @db.VarChar(200)
+
+  proofType ProofType @default(NONE)
+  proofRef  String? // OR/SI or acknowledgement receipt number
+
+  paidByOfficer String? // EXPENSE paid out of pocket -> adds to Due to Officers
+  officerName   String? // REIMBURSEMENT: who was paid back
+
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime? // soft delete, still in audit log (R16.3)
+
+  schoolYear  SchoolYear   @relation(fields: [schoolYearId], references: [id])
+  event       Event        @relation(fields: [eventId], references: [id])
+  category    Category?    @relation(fields: [categoryId], references: [id])
+  createdBy   User         @relation("EntryCreatedBy", fields: [createdById], references: [id])
+  lineItems   LineItem[]
+  attachments Attachment[]
+
+  @@index([schoolYearId, date])
+  @@index([eventId])
+}
+
+model LineItem {
+  id       String  @id @default(uuid())
+  entryId  String
+  item     String
+  quantity Decimal @db.Decimal(12, 3) // allows 9.072 kg
+  unit     String
+  unitCost Decimal @db.Decimal(12, 2)
+  amount   Decimal @db.Decimal(12, 2) // defaults to qty x unit cost, editable to match receipt
+
+  proofType ProofType @default(NONE)
+  proofRef  String?
+  tag       LineTag   @default(CONSUMED)
+
+  reviewStatus  ReviewStatus @default(PENDING)
+  reviewComment String?
+  reviewedAt    DateTime?
+
+  entry         Entry          @relation(fields: [entryId], references: [id])
+  attachments   Attachment[]
+  supplyItem    SupplyItem?
+  merchBatch    MerchBatch?
+  equipmentItem EquipmentItem?
+
+  @@index([proofRef])
+}
+
+model Attachment {
+  id         String   @id @default(uuid())
+  entryId    String?
+  lineItemId String?
+  fileName   String
+  filePath   String
+  mimeType   String // image/jpeg, image/png, application/pdf
+  sizeBytes  Int // max 5 MB
+  uploadedAt DateTime @default(now())
+
+  entry    Entry?    @relation(fields: [entryId], references: [id])
+  lineItem LineItem? @relation(fields: [lineItemId], references: [id])
+}
+
+// ─── Per-member collections (R8) ────────────────────────────────────────
+
+model CollectionDrive {
+  id              String  @id @default(uuid())
+  eventId         String
+  name            String
+  amountPerMember Decimal @db.Decimal(12, 2)
+
+  event   Event              @relation(fields: [eventId], references: [id])
+  members CollectionMember[]
+}
+
+model CollectionMember {
+  id      String @id @default(uuid())
+  driveId String
+  name    String
+
+  drive    CollectionDrive     @relation(fields: [driveId], references: [id])
+  payments CollectionPayment[]
+}
+
+model CollectionPayment {
+  id       String   @id @default(uuid())
+  memberId String
+  amount   Decimal  @db.Decimal(12, 2)
+  date     DateTime @db.Date
+  ackRef   String?
+  entryId  String? // the INCOME entry this payment was recorded as
+
+  member CollectionMember @relation(fields: [memberId], references: [id])
+}
+
+// ─── Inventory & equipment (R10–R12) ────────────────────────────────────
+
+model SupplyItem {
+  id           String       @id @default(uuid())
+  schoolYearId String
+  lineItemId   String?      @unique // null for opening inventory
+  name         String
+  unit         String
+  quantity     Decimal      @db.Decimal(12, 3)
+  cost         Decimal      @db.Decimal(12, 2)
+  status       SupplyStatus @default(UNUSED)
+  usedAt       DateTime?    @db.Date
+  note         String?
+
+  schoolYear SchoolYear @relation(fields: [schoolYearId], references: [id])
+  lineItem   LineItem?  @relation(fields: [lineItemId], references: [id])
+}
+
+model MerchBatch {
+  id           String  @id @default(uuid())
+  schoolYearId String
+  lineItemId   String? @unique // null for opening inventory
+  product      String
+  units        Int
+  unitCost     Decimal @db.Decimal(12, 2)
+
+  schoolYear SchoolYear @relation(fields: [schoolYearId], references: [id])
+  lineItem   LineItem?  @relation(fields: [lineItemId], references: [id])
+}
+
+model MerchSale {
+  id        String   @id @default(uuid())
+  eventId   String
+  product   String
+  unitsSold Int
+  unitPrice Decimal  @db.Decimal(12, 2)
+  date      DateTime @db.Date
+
+  event Event @relation(fields: [eventId], references: [id])
+}
+
+model EquipmentItem {
+  id                       String    @id @default(uuid())
+  organizationId           String
+  lineItemId               String?   @unique // null for opening equipment
+  name                     String
+  cost                     Decimal   @db.Decimal(12, 2)
+  purchaseDate             DateTime  @db.Date
+  usefulLifeYears          Int
+  residualValue            Decimal   @default(0) @db.Decimal(12, 2)
+  openingAccumDepreciation Decimal   @default(0) @db.Decimal(12, 2)
+  disposedAt               DateTime? @db.Date
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  lineItem     LineItem?    @relation(fields: [lineItemId], references: [id])
+}
+
+// ─── Liquidation & audit (R14–R16) ──────────────────────────────────────
+
+model Liquidation {
+  id            String            @id @default(uuid())
+  eventId       String            @unique
+  status        LiquidationStatus @default(DRAFT)
+  submittedAt   DateTime?
+  certifiedAt   DateTime?
+  certifiedById String?
+  reopenReason  String?
+
+  event Event @relation(fields: [eventId], references: [id])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  action         String // CREATE | UPDATE | DELETE | SUBMIT | CERTIFY | REOPEN ...
+  entityType     String
+  entityId       String
+  before         Json?
+  after          Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([entityType, entityId])
+}
